@@ -181,6 +181,7 @@ qt_internal_add_module(Core
         kernel/qtmetamacros.h kernel/qtmocconstants.h kernel/qtmochelpers.h
         kernel/qobject.cpp kernel/qobject.h kernel/qobject_p.h kernel/qobject_p_p.h
         kernel/qobject_impl.h
+        kernel/qobjectarena.cpp kernel/qobjectarena_p.h kernel/qobjectarena_c.h
         kernel/qobjectcleanuphandler.cpp kernel/qobjectcleanuphandler.h
         kernel/qobjectdefs.h
         kernel/qobjectdefs_impl.h

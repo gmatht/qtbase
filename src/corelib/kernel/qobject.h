@@ -20,6 +20,7 @@
 #include <QtCore/qobject_impl.h>
 #include <QtCore/qbindingstorage.h>
 #include <QtCore/qtcoreexports.h>
+#include <QtCore/qobjectarena_c.h>
 
 #include <chrono>
 
@@ -70,7 +71,9 @@ public:
     QObjectData() = default;
     virtual ~QObjectData() = 0;
     QObject *q_ptr;
-    QObject *parent;
+    // 32-bit refs (qobjectref_impl.h). parent()/setParent() keep the public
+    // QObject* type, so nothing outside QtCore sees the change.
+    QtObjectArena::QObjectRef parent;
     QObjectList children;
 
     uint isWidget : 1;
@@ -130,11 +133,11 @@ public:
     void setObjectName(QAnyStringView name);
     QBindable<QString> bindableObjectName();
 
-    inline bool isWidgetType() const { return d_ptr->isWidget; }
-    inline bool isWindowType() const { return d_ptr->isWindow; }
-    inline bool isQuickItemType() const { return d_ptr->isQuickItem; }
+    inline bool isWidgetType() const { return d_ptr.dptr()->isWidget; }
+    inline bool isWindowType() const { return d_ptr.dptr()->isWindow; }
+    inline bool isQuickItemType() const { return d_ptr.dptr()->isQuickItem; }
 
-    inline bool signalsBlocked() const noexcept { return d_ptr->blockSig; }
+    inline bool signalsBlocked() const noexcept { return d_ptr.dptr()->blockSig; }
     bool blockSignals(bool b) noexcept;
 
     QThread *thread() const;
@@ -200,7 +203,7 @@ public:
     }
 #endif // QT_CONFIG(regularexpression)
 
-    inline const QObjectList &children() const { return d_ptr->children; }
+    inline const QObjectList &children() const { return d_ptr.dptr()->children; }
 
     void setParent(QObject *parent);
     void installEventFilter(QObject *filterObj);
@@ -337,15 +340,21 @@ public:
     inline bool setProperty(const char *name, QVariant &&value);
     QVariant property(const char *name) const;
     QList<QByteArray> dynamicPropertyNames() const;
-    QBindingStorage *bindingStorage() { return &d_ptr->bindingStorage; }
-    const QBindingStorage *bindingStorage() const { return &d_ptr->bindingStorage; }
+    QBindingStorage *bindingStorage() { return &d_ptr.dptr()->bindingStorage; }
+    const QBindingStorage *bindingStorage() const { return &d_ptr.dptr()->bindingStorage; }
 
 Q_SIGNALS:
     void destroyed(QObject * = nullptr);
     void objectNameChanged(const QString &objectName, QPrivateSignal);
 
 public:
-    inline QObject *parent() const { return d_ptr->parent; }
+    // parent is a 32-bit ref in QObjectData; the cast is a plain reinterpret
+    // (QtObjectArena::QObjectRef::operator-> does the zero-extension) and inlines to one mov.
+    // Q_DECL_PRIVATE_DATA-style access without a complete QObjectPrivate in
+    // this header: the ref stores the private's address, and QObjectData is its
+    // first subobject, so the reinterpret is the same address.
+    inline QObject *parent() const
+    { return reinterpret_cast<QObjectData *>(qGetPtrHelper(d_ptr))->parent.get(); }
 
     inline bool inherits(const char *classname) const
     {
@@ -372,7 +381,9 @@ protected:
     QObject(QObjectPrivate &dd, QObject *parent = nullptr);
 
 protected:
-    QScopedPointer<QObjectData> d_ptr;
+    // One 32-bit word instead of a pointer. d_func() decodes it with a
+    // zero-extension; see qobjectref_impl.h. sizeof(QObject) stays 16.
+    QtObjectArena::QObjectRef d_ptr;
 
     friend struct QMetaObject;
     friend struct QMetaObjectPrivate;

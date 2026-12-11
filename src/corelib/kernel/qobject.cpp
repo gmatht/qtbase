@@ -925,9 +925,12 @@ QObject::QObject(QObject *parent)
 /*!
     \internal
  */
+/*
+    \internal
+ */
 QObject::QObject(QObjectPrivate &dd, QObject *parent)
-    : d_ptr(&dd)
 {
+    d_ptr.setFromRaw(&dd);
     Q_ASSERT_X(this != parent, Q_FUNC_INFO, "Cannot parent a QObject to itself");
 
     Q_D(QObject);
@@ -942,7 +945,7 @@ QObject::QObject(QObjectPrivate &dd, QObject *parent)
             if (d->willBeWidget) {
                 if (parent) {
                     d->parent = parent;
-                    d->parent->d_func()->children.append(this);
+                    d->parent.get()->d_func()->children.append(this);
                 }
                 // no events sent here, this is done at the end of the QWidget constructor
             } else {
@@ -2235,11 +2238,11 @@ void QObjectPrivate::setParent_helper(QObject *o)
     });
 #endif
 
-    if (o == parent)
+    if (o == parent.get())      // parent is a 32-bit ref; compare the decoded pointer
         return;
 
     if (parent) {
-        QObjectPrivate *parentD = parent->d_func();
+        QObjectPrivate *parentD = reinterpret_cast<QObject *>(parent.get())->d_func();
         if (parentD->isDeletingChildren && wasDeleted
             && parentD->currentChildBeingDeleted == q) {
             // don't do anything since QObjectPrivate::deleteChildren() already
@@ -2254,7 +2257,7 @@ void QObjectPrivate::setParent_helper(QObject *o)
                 parentD->children.removeAt(index);
                 if (sendChildEvents && parentD->receiveChildEvents) {
                     QChildEvent e(QEvent::ChildRemoved, q);
-                    QCoreApplication::sendEvent(parent, &e);
+                    QCoreApplication::sendEvent(parent.get(), &e);
                 }
             }
         }
@@ -2268,18 +2271,19 @@ void QObjectPrivate::setParent_helper(QObject *o)
 
     parent = o;
 
+
     if (parent) {
         // object hierarchies are constrained to a single thread
-        if (threadData.loadRelaxed() != parent->d_func()->threadData.loadRelaxed()) {
+        if (threadData.loadRelaxed() != parent.get()->d_func()->threadData.loadRelaxed()) {
             qWarning("QObject::setParent: Cannot set parent, new parent is in a different thread");
             parent = nullptr;
             return;
         }
-        parent->d_func()->children.append(q);
-        if (sendChildEvents && parent->d_func()->receiveChildEvents) {
+        parent.get()->d_func()->children.append(q);
+        if (sendChildEvents && parent.get()->d_func()->receiveChildEvents) {
             if (!isWidget) {
                 QChildEvent e(QEvent::ChildAdded, q);
-                QCoreApplication::sendEvent(parent, &e);
+                QCoreApplication::sendEvent(parent.get(), &e);
             }
         }
     }
