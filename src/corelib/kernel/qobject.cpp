@@ -975,7 +975,6 @@ QObject::QObject(QObjectPrivate &dd, QObject *parent)
     // default mode, fatal in strict mode.
     d_ptr.setFromRawCounted(this);
     QtObjectArena::registerPrivate(&dd, this);
-    Q_ASSERT_X(this != parent, Q_FUNC_INFO, "Cannot parent a QObject to itself");
 
     // The ref stores the *QObject* address. For a QObject built here the private is
     // that address; for a caller-owned private (QThread, QCoreApplication) it is
@@ -1316,7 +1315,7 @@ QString QObject::objectName() const
 {
     Q_D(const QObject);
 #if QT_CONFIG(thread)
-    if (QThread::currentThreadId() != d->threadData.loadRelaxed()->threadId.loadRelaxed()) // Unsafe code path
+    if (QThread::currentThreadId() != Qt::HANDLE(d->threadData.loadRelaxed()->threadId.loadRelaxed())) // Unsafe code path
         return d->extraData ? d->extraData->objectName.valueBypassingBindings() : QString();
 #endif
     if (!d->extraData && QtPrivate::isAnyBindingEvaluating()) {
@@ -4251,7 +4250,7 @@ void doActivate(QObject *sender, int signal_index, void **argv)
         list = &signalVector->at(-1);
 
     Qt::HANDLE currentThreadId = QThread::currentThreadId();
-    bool inSenderThread = currentThreadId == QObjectPrivate::get(sender)->threadData.loadRelaxed()->threadId.loadRelaxed();
+    bool inSenderThread = currentThreadId == Qt::HANDLE(QObjectPrivate::get(sender)->threadData.loadRelaxed()->threadId.loadRelaxed());
 
     // We need to check against the highest connection id to ensure that signals added
     // during the signal emission are not emitted in this emission.
@@ -4272,11 +4271,11 @@ void doActivate(QObject *sender, int signal_index, void **argv)
 
             bool receiverInSameThread;
             if (inSenderThread) {
-                receiverInSameThread = currentThreadId == td->threadId.loadRelaxed();
+                receiverInSameThread = currentThreadId == Qt::HANDLE(td->threadId.loadRelaxed());
             } else {
                 // need to lock before reading the threadId, because moveToThread() could interfere
                 QMutexLocker lock(signalSlotLock(receiver));
-                receiverInSameThread = currentThreadId == td->threadId.loadRelaxed();
+                receiverInSameThread = currentThreadId == Qt::HANDLE(td->threadId.loadRelaxed());
             }
 
 

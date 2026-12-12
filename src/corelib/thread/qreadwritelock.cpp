@@ -538,7 +538,7 @@ void QReadWriteLockPrivate::recursiveUnlock()
     if (self == currentWriter) {
         if (--writerCount > 0)
             return;
-        currentWriter = nullptr;
+        currentWriter = {};
     } else {
         auto it = std::find_if(currentReaders.begin(), currentReaders.end(),
                                handleEquals(self));

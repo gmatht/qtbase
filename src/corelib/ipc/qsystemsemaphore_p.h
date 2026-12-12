@@ -92,7 +92,7 @@ struct QSystemSemaphoreWin32
     void cleanHandle(QSystemSemaphorePrivate *self);
     bool modifySemaphore(QSystemSemaphorePrivate *self, int count);
 
-    Qt::HANDLE semaphore = nullptr;
+    Qt::HANDLE semaphore = 0;
 };
 
 class QSystemSemaphorePrivate

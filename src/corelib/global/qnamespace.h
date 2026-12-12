@@ -1571,7 +1571,13 @@ namespace Qt {
     Q_DECLARE_FLAGS(MatchFlags, MatchFlag)
     Q_DECLARE_OPERATORS_FOR_FLAGS(MatchFlags)
 
-    typedef void * HANDLE;
+    // A generic native handle. On most targets this is a pointer; on P32L64
+    // (4-byte pointers, 8-byte pthread_t) a thread handle does not fit one, so
+    // the handle is at least as wide as a pointer and as wide as the platform's
+    // thread id. See Qt32.md §47/§48: the cost is one 64-bit type in an
+    // otherwise 32-bit world, measured at ~4 B per handle and a few percent on
+    // thread-id hashing.
+    typedef intptr_t HANDLE;
 
     enum WindowModality {
         NonModal,

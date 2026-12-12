@@ -25,7 +25,7 @@ struct QBindingStatus
 {
     QtPrivate::BindingEvaluationState *currentlyEvaluatingBinding = nullptr;
     QtPrivate::CompatPropertySafePoint *currentCompatProperty = nullptr;
-    Qt::HANDLE threadId = nullptr;
+    Qt::HANDLE threadId = 0;
     QPropertyDelayedNotifications *groupUpdateData = nullptr;
 };
 

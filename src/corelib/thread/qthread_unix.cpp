@@ -254,28 +254,38 @@ static void set_thread_data(QThreadData *data) noexcept
     currentThreadData = data;
 }
 
+// Qt::HANDLE is an intptr_t wide enough for both a pointer and the platform's
+// thread id (on P32L64: 4-byte pointers, 8-byte pthread_t).
 template <typename T>
 static typename std::enable_if<std::is_integral_v<T>, Qt::HANDLE>::type to_HANDLE(T id)
 {
-    return reinterpret_cast<Qt::HANDLE>(static_cast<intptr_t>(id));
+    static_assert(sizeof(T) <= sizeof(Qt::HANDLE), "thread id wider than Qt::HANDLE");
+    return static_cast<Qt::HANDLE>(id);
+}
+
+template <typename T>
+static typename std::enable_if<std::is_integral_v<T>, T>::type from_HANDLE(void *id)
+{
+    return static_cast<T>(reinterpret_cast<uintptr_t>(id));
 }
 
 template <typename T>
 static typename std::enable_if<std::is_integral_v<T>, T>::type from_HANDLE(Qt::HANDLE id)
 {
-    return static_cast<T>(reinterpret_cast<intptr_t>(id));
+    // id is at least as wide as T; narrow back to the platform's type.
+    return static_cast<T>(static_cast<std::make_unsigned_t<T>>(id));
 }
 
 template <typename T>
 static typename std::enable_if<std::is_pointer_v<T>, Qt::HANDLE>::type to_HANDLE(T id)
 {
-    return id;
+    return reinterpret_cast<Qt::HANDLE>(id);
 }
 
 template <typename T>
 static typename std::enable_if<std::is_pointer_v<T>, T>::type from_HANDLE(Qt::HANDLE id)
 {
-    return static_cast<T>(id);
+    return reinterpret_cast<T>(id);
 }
 
 void QThreadData::clearCurrentThreadData()
@@ -432,7 +442,7 @@ void *QThreadPrivate::start(void *arg)
             }
 
             // threadId is set in QThread::start()
-            Q_ASSERT(data->threadId.loadRelaxed() == QThread::currentThreadId());
+            Q_ASSERT(data->threadId.loadRelaxed() == reinterpret_cast<void *>(QThread::currentThreadId()));
 
             data->ref();
             data->quitNow = thr->d_func()->exited;
@@ -870,7 +880,7 @@ void QThread::start(Priority priority)
 #endif
         code = pthread_create(&threadId, &attr, QThreadPrivate::start, this);
     }
-    d->data->threadId.storeRelaxed(to_HANDLE(threadId));
+    d->data->threadId.storeRelaxed(reinterpret_cast<void *>(to_HANDLE(threadId)));
 
     pthread_attr_destroy(&attr);
 
@@ -906,7 +916,7 @@ void QThread::terminate()
         locker.unlock();
     }
 
-    if (int code = pthread_cancel(from_HANDLE<pthread_t>(id))) {
+    if (int code = pthread_cancel(from_HANDLE<pthread_t>(reinterpret_cast<Qt::HANDLE>(id)))) {
         if (selfCancelling)
             locker.relock();
         d->terminated = false; // allow to try again
@@ -961,7 +971,7 @@ bool QThreadPrivate::wait(QMutexLocker<QMutex> &locker, QDeadlineTimer deadline)
         locker.unlock();
 
         pthread_cleanup_push(&CancelState::run, &nocancel);
-        pthread_t thrId = from_HANDLE<pthread_t>(data->threadId.loadRelaxed());
+        pthread_t thrId = from_HANDLE<pthread_t>(reinterpret_cast<Qt::HANDLE>(data->threadId.loadRelaxed()));
         if constexpr (QT_CONFIG(pthread_clockjoin))
             r = pthread_clockjoin_np(thrId, nullptr, SteadyClockClockId, pts);
         else
@@ -1021,7 +1031,7 @@ void QThreadPrivate::setPriority(QThread::Priority threadPriority)
     int sched_policy;
     sched_param param;
 
-    if (pthread_getschedparam(from_HANDLE<pthread_t>(data->threadId.loadRelaxed()), &sched_policy, &param) != 0) {
+    if (pthread_getschedparam(from_HANDLE<pthread_t>(reinterpret_cast<Qt::HANDLE>(data->threadId.loadRelaxed())), &sched_policy, &param) != 0) {
         // failed to get the scheduling policy, don't bother setting
         // the priority
         qWarning("QThread::setPriority: Cannot get scheduler parameters");
@@ -1037,15 +1047,15 @@ void QThreadPrivate::setPriority(QThread::Priority threadPriority)
     }
 
     param.sched_priority = prio;
-    int status = pthread_setschedparam(from_HANDLE<pthread_t>(data->threadId.loadRelaxed()), sched_policy, &param);
+    int status = pthread_setschedparam(from_HANDLE<pthread_t>(reinterpret_cast<Qt::HANDLE>(data->threadId.loadRelaxed())), sched_policy, &param);
 
 # ifdef SCHED_IDLE
     // were we trying to set to idle priority and failed?
     if (status == -1 && sched_policy == SCHED_IDLE && errno == EINVAL) {
         // reset to lowest priority possible
-        pthread_getschedparam(from_HANDLE<pthread_t>(data->threadId.loadRelaxed()), &sched_policy, &param);
+        pthread_getschedparam(from_HANDLE<pthread_t>(reinterpret_cast<Qt::HANDLE>(data->threadId.loadRelaxed())), &sched_policy, &param);
         param.sched_priority = sched_get_priority_min(sched_policy);
-        pthread_setschedparam(from_HANDLE<pthread_t>(data->threadId.loadRelaxed()), sched_policy, &param);
+        pthread_setschedparam(from_HANDLE<pthread_t>(reinterpret_cast<Qt::HANDLE>(data->threadId.loadRelaxed())), sched_policy, &param);
     }
 # else
     Q_UNUSED(status);

@@ -94,14 +94,17 @@ void QObjectRef::setFromRawCounted(const QObject *self) noexcept
         return;
     }
     // The object itself is out of reach (a stack or static QObject). Count it;
-    // strict mode makes it a startup failure.
+    // strict mode makes it a startup failure. The ref is left at 0 -- deliberately
+    // not a truncated address: a truncation would look like a valid arena object
+    // and point into the arena, which is precisely the aliasing this design must
+    // never produce (the object is then "unrepresentable", and d_func() says so).
     noteEscape();
     if (strictMode()) {
         qFatal("QtObjectArena (strict): QObject at %p is above 4 GiB. Every QObject must be "
                "allocated with QObject::operator new, or built on a below-4-GiB stack.",
                self);
     }
-    m_ref = static_cast<std::uint32_t>(a);
+    m_ref = 0;
 }
 
 QObjectRef &QObjectRef::operator=(QObject *p) noexcept
@@ -336,7 +339,12 @@ QObjectData *privateForObject(const QObject *self) noexcept
 {
     if (auto *p = lookupPrivate(self))
         return const_cast<QObjectData *>(p);
-    return const_cast<QObjectData *>(reinterpret_cast<const QObjectData *>(self));
+    // No registration. If the object lives outside the arena it is not
+    // representable anyway; the ref holds its address and we can only return
+    // the address itself (the pre-V0 behaviour).
+    if (reinterpret_cast<std::uintptr_t>(self) < (std::uintptr_t(1) << 32))
+        return const_cast<QObjectData *>(reinterpret_cast<const QObjectData *>(self));
+    return nullptr;
 }
 
 QObjectData *privateFor(const QObjectRef &r) noexcept

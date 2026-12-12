@@ -1734,7 +1734,7 @@ bool QMetaObject::invokeMethodImpl(QObject *object, QtPrivate::QSlotObjectBase *
     QThread *objectThread = object->thread();
     bool receiverInSameThread = false;
     if (objectThread)
-        receiverInSameThread = currentThreadId == QThreadData::get2(objectThread)->threadId.loadRelaxed();
+        receiverInSameThread = currentThreadId == Qt::HANDLE(QThreadData::get2(objectThread)->threadId.loadRelaxed());
 
     if (type == Qt::AutoConnection)
         type = receiverInSameThread ? Qt::DirectConnection : Qt::QueuedConnection;
@@ -2863,7 +2863,7 @@ auto QMetaMethodInvoker::invokeImpl(QMetaMethod self, void *target,
         }
     }
 
-    Qt::HANDLE currentThreadId = nullptr;
+    Qt::HANDLE currentThreadId = 0;
     QThread *objectThread = nullptr;
     auto receiverInSameThread = [&]() {
         if (!currentThreadId) {
@@ -2871,7 +2871,7 @@ auto QMetaMethodInvoker::invokeImpl(QMetaMethod self, void *target,
             objectThread = object->thread();
         }
         if (objectThread)
-            return currentThreadId == QThreadData::get2(objectThread)->threadId.loadRelaxed();
+            return currentThreadId == Qt::HANDLE(QThreadData::get2(objectThread)->threadId.loadRelaxed());
         return false;
     };
 

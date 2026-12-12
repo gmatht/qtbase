@@ -103,11 +103,11 @@ QAdoptedThread::QAdoptedThread(QThreadData *data)
 
     data->isAdopted = true;
     Qt::HANDLE id = QThread::currentThreadId();
-    data->threadId.storeRelaxed(id);
+    data->threadId.storeRelaxed(reinterpret_cast<void *>(id));
     if (!QCoreApplicationPrivate::theMainThreadId.loadAcquire()) {
         // we are the main thread
         QCoreApplicationPrivate::theMainThread.storeRelease(this);
-        QCoreApplicationPrivate::theMainThreadId.storeRelaxed(id);
+        QCoreApplicationPrivate::theMainThreadId.storeRelaxed(reinterpret_cast<void *>(id));
 
         // bypass the bindings because nothing can be listening yet
         d_func()->setObjectNameWithoutBindings(u"Qt mainThread"_s);
@@ -415,7 +415,7 @@ QThread *QThread::currentThread()
 */
 bool QThread::isMainThread() noexcept
 {
-    return currentThreadId() == QCoreApplicationPrivate::theMainThreadId.loadRelaxed();
+    return currentThreadId() == Qt::HANDLE(QCoreApplicationPrivate::theMainThreadId.loadRelaxed());
 }
 
 /*!
@@ -1024,7 +1024,7 @@ int QThread::loopLevel() const
 */
 Qt::HANDLE QThreadPrivate::threadId() const noexcept
 {
-    return data->threadId.loadRelaxed();
+    return reinterpret_cast<Qt::HANDLE>(data->threadId.loadRelaxed());
 }
 
 /*!
@@ -1300,7 +1300,7 @@ bool QThread::event(QEvent *event)
 void QThread::requestInterruption()
 {
     Q_D(QThread);
-    if (d->threadId() == QCoreApplicationPrivate::theMainThreadId.loadAcquire()) {
+    if (d->threadId() == Qt::HANDLE(QCoreApplicationPrivate::theMainThreadId.loadAcquire())) {
         qWarning("QThread::requestInterruption has no effect on the main thread");
         return;
     }

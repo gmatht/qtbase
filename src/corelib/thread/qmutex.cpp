@@ -324,7 +324,7 @@ bool QRecursiveMutex::tryLock(QDeadlineTimer timeout) noexcept(LockIsNoexcept)
     QtTsan::mutexPreLock(this, tsanFlags);
 
     Qt::HANDLE self = QThread::currentThreadId();
-    if (owner.loadRelaxed() == self) {
+    if (owner.loadRelaxed() == reinterpret_cast<void *>(self)) {
         ++count;
         Q_ASSERT_X(count != 0, "QMutex::lock", "Overflow in recursion counter");
         QtTsan::mutexPostLock(this, tsanFlags, 0);
@@ -338,7 +338,7 @@ bool QRecursiveMutex::tryLock(QDeadlineTimer timeout) noexcept(LockIsNoexcept)
     }
 
     if (success)
-        owner.storeRelaxed(self);
+        owner.storeRelaxed(reinterpret_cast<void *>(self));
     else
         tsanFlags |= QtTsan::TryLockFailed;
 
@@ -406,7 +406,7 @@ bool QRecursiveMutex::tryLock(QDeadlineTimer timeout) noexcept(LockIsNoexcept)
 */
 void QRecursiveMutex::unlock() noexcept
 {
-    Q_ASSERT(owner.loadRelaxed() == QThread::currentThreadId());
+    Q_ASSERT(owner.loadRelaxed() == reinterpret_cast<void *>(QThread::currentThreadId()));
     QtTsan::mutexPreUnlock(this, 0u);
 
     if (count > 0) {

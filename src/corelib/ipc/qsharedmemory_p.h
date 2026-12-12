@@ -139,7 +139,7 @@ public:
     bool attach(QSharedMemoryPrivate *self, QSharedMemory::AccessMode mode);
     bool detach(QSharedMemoryPrivate *self);
 
-    Qt::HANDLE hand = nullptr;
+    Qt::HANDLE hand = 0;
 };
 
 class Q_AUTOTEST_EXPORT QSharedMemoryPrivate : public QObjectPrivate
