@@ -5,6 +5,7 @@
 
 #include "qobject.h"
 #include "qobject_p.h"
+#include "qobjectarena_p.h"
 #include "qobject_p_p.h"
 #include "qmetaobject_p.h"
 
@@ -917,6 +918,44 @@ static bool check_parent_thread(QObject *parent,
     \sa parent(), findChild(), findChildren()
 */
 
+/*!
+    \internal
+    V0: the arena is the only source of QObject storage. See qobjectarena_p.h.
+
+    `operator delete` takes the size so the arena can pop the allocation when it
+    is the most recent one; anything else is reclaimed by the arena's own sweep
+    (patch 0005b) or left for release().
+*/
+void *QObject::operator new(std::size_t size)
+{
+    if (QtObjectArena::enabled())
+        return QtObjectArena::allocateObject(size);
+    return ::operator new(size);
+}
+
+void QObject::operator delete(void *ptr, std::size_t size) noexcept
+{
+    if (QtObjectArena::enabled() && QtObjectArena::owns(ptr))
+        return;                        // arena memory is reclaimed by the arena
+    ::operator delete(ptr, size);
+}
+
+#if defined(__cpp_aligned_new)
+void *QObject::operator new(std::size_t size, std::align_val_t align)
+{
+    if (QtObjectArena::enabled())
+        return QtObjectArena::allocateObject(size, std::size_t(align));
+    return ::operator new(size, align);
+}
+
+void QObject::operator delete(void *ptr, std::size_t size, std::align_val_t align) noexcept
+{
+    if (QtObjectArena::enabled() && QtObjectArena::owns(ptr))
+        return;
+    ::operator delete(ptr, size, align);
+}
+#endif
+
 QObject::QObject(QObject *parent)
     : QObject(*new QObjectPrivate, parent)
 {
@@ -930,14 +969,28 @@ QObject::QObject(QObject *parent)
  */
 QObject::QObject(QObjectPrivate &dd, QObject *parent)
 {
-    d_ptr.setFromRaw(&dd);
+    // The ref holds the *QObject* address; d_func() finds the private from it
+    // (same address for an arena object, the registry for a caller-owned private).
+    // An object built on a stack above 4 GiB cannot be represented: counted in the
+    // default mode, fatal in strict mode.
+    d_ptr.setFromRawCounted(this);
+    QtObjectArena::registerPrivate(&dd, this);
     Q_ASSERT_X(this != parent, Q_FUNC_INFO, "Cannot parent a QObject to itself");
 
-    Q_D(QObject);
-    d_ptr->q_ptr = this;
+    // The ref stores the *QObject* address. For a QObject built here the private is
+    // that address; for a caller-owned private (QThread, QCoreApplication) it is
+    // the one handed in, which is registered above and found by the lookup.
+    QObjectPrivate *const d = static_cast<QObjectPrivate *>(static_cast<QObjectData *>(&dd));
+
+    // q_ptr is what Q_DECLARE_PUBLIC's q_func() returns, and it must be the
+    // private the caller handed over (which for QThread/QCoreApplication is not
+    // at `this`).
+    dd.q_ptr = this;
     auto threadData = (parent && !parent->thread()) ? parent->d_func()->threadData.loadRelaxed() : QThreadData::current();
     threadData->ref();
     d->threadData.storeRelaxed(threadData);
+    // The only 32-bit ref fields are d_ptr (above) and parent; the private's
+    // pointer members are still 64-bit at this stage of the migration.
     if (parent) {
         QT_TRY {
             if (!check_parent_thread(parent, parent ? parent->d_func()->threadData.loadRelaxed() : nullptr, threadData))
@@ -945,7 +998,7 @@ QObject::QObject(QObjectPrivate &dd, QObject *parent)
             if (d->willBeWidget) {
                 if (parent) {
                     d->parent = parent;
-                    d->parent.get()->d_func()->children.append(this);
+                    d->parent.object()->d_func()->children.append(this);
                 }
                 // no events sent here, this is done at the end of the QWidget constructor
             } else {
@@ -1129,7 +1182,7 @@ QObject::~QObject()
 
     Q_TRACE(QObject_dtor, this);
 
-    if (d->parent)        // remove it from parent object
+    if (d->parent.object())        // remove it from parent object
         d->setParent_helper(nullptr);
 }
 
@@ -1648,7 +1701,7 @@ bool QObject::moveToThread(QThread *targetThread QT6_IMPL_NEW_OVERLOAD_TAIL)
         return true;
     }
 
-    if (d->parent != nullptr) {
+    if (d->parent.object() != nullptr) {
         qWarning("QObject::moveToThread: Cannot move objects with a parent");
         return false;
     }
@@ -2238,11 +2291,11 @@ void QObjectPrivate::setParent_helper(QObject *o)
     });
 #endif
 
-    if (o == parent.get())      // parent is a 32-bit ref; compare the decoded pointer
+    if (o == parent.object())      // parent is a 32-bit ref; compare the decoded pointer
         return;
 
     if (parent) {
-        QObjectPrivate *parentD = reinterpret_cast<QObject *>(parent.get())->d_func();
+        QObjectPrivate *parentD = reinterpret_cast<QObject *>(parent.object())->d_func();
         if (parentD->isDeletingChildren && wasDeleted
             && parentD->currentChildBeingDeleted == q) {
             // don't do anything since QObjectPrivate::deleteChildren() already
@@ -2257,7 +2310,7 @@ void QObjectPrivate::setParent_helper(QObject *o)
                 parentD->children.removeAt(index);
                 if (sendChildEvents && parentD->receiveChildEvents) {
                     QChildEvent e(QEvent::ChildRemoved, q);
-                    QCoreApplication::sendEvent(parent.get(), &e);
+                    QCoreApplication::sendEvent(parent.object(), &e);
                 }
             }
         }
@@ -2274,16 +2327,16 @@ void QObjectPrivate::setParent_helper(QObject *o)
 
     if (parent) {
         // object hierarchies are constrained to a single thread
-        if (threadData.loadRelaxed() != parent.get()->d_func()->threadData.loadRelaxed()) {
+        if (threadData.loadRelaxed() != parent.object()->d_func()->threadData.loadRelaxed()) {
             qWarning("QObject::setParent: Cannot set parent, new parent is in a different thread");
             parent = nullptr;
             return;
         }
-        parent.get()->d_func()->children.append(q);
-        if (sendChildEvents && parent.get()->d_func()->receiveChildEvents) {
+        parent.object()->d_func()->children.append(q);
+        if (sendChildEvents && parent.object()->d_func()->receiveChildEvents) {
             if (!isWidget) {
                 QChildEvent e(QEvent::ChildAdded, q);
-                QCoreApplication::sendEvent(parent.get(), &e);
+                QCoreApplication::sendEvent(parent.object(), &e);
             }
         }
     }

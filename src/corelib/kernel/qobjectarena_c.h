@@ -71,7 +71,18 @@ public:
     // inline form let the optimiser keep a 64-bit copy across the store and
     // `d_ptr->q_ptr = this` then wrote the *parent* slot instead. The cost is
     // a call per d() in an unoptimised path; an optimised one calls once.
-    Q_CORE_EXPORT QObject *get() const noexcept;
+    // qGetPtrHelper()->get() feeds d_func(), which wants the *private*. So get()
+    // returns the private; object() returns the QObject.
+    // get(): what qGetPtrHelper()->d_func() needs, i.e. the private.
+    Q_CORE_EXPORT QObjectData *get() const noexcept;
+    // object(): the QObject this ref names, i.e. the 32-bit value itself.
+    Q_INLINE_TEMPLATE QObject *object() const noexcept
+    {
+        return reinterpret_cast<QObject *>(static_cast<std::uintptr_t>(m_ref));
+    }
+    // The QObject that owns this private. The ref only stores the QObject's
+    // address, so for a caller-owned private (QThreadPrivate, ...) the object
+    // is still reachable -- QObjectPrivate::q_func() goes through this.
     // Implicit conversion both ways keeps existing `parent = p` / `if (parent)`
     // / `QObject *q = d->parent` code working while the field stays 4 bytes.
     Q_CORE_EXPORT QObjectRef &operator=(QObject *p) noexcept;
@@ -85,18 +96,29 @@ public:
     // the store, and `d_ptr->q_ptr` then wrote the *parent* slot. See the
     // comment on get()/dptr() below.
     Q_CORE_EXPORT void setFromRaw(const QObjectData *o) noexcept;
+
+    // For QObject's constructor: the ref names `self`, counted as an escape when
+    // that address is above 4 GiB (fatal in strict mode).
+    Q_CORE_EXPORT void setFromRawCounted(const QObject *self) noexcept;
     operator bool() const noexcept { return m_ref != 0; }
 
-    Q_CORE_EXPORT QObjectData *dptr() const noexcept;
+    // What a d-pointer has to return to d_func(): the *private*. For an arena
+    // object that is the object's own address; a caller-owned private is found
+    // by lookup. (get() is the QObject the ref names -- qGetPtrHelper calls it.)
+    Q_CORE_EXPORT QObjectData *privData() const noexcept;
+    // The same lookup for a raw QObject*: Q_DECLARE_PRIVATE expands in every
+    // subclass' header, where the d-pointer's private is needed before any
+    // QObjectRef method exists.
+    Q_CORE_EXPORT static QObjectData *privateOf(const QObject *self) noexcept;
+    Q_INLINE_TEMPLATE QObjectData *dptr() const noexcept { return privData(); }
+
     // `d_ptr->member` and moc's `QObject::d_ptr->metaObject` need this; it is
     // the same decode as dptr() and lives out of line for the same reason.
-    Q_CORE_EXPORT QObjectData *operator->() const noexcept;
+    Q_INLINE_TEMPLATE QObjectData *operator->() const noexcept { return privData(); }
 
-    // The 32-bit ref converts to the 32-bit *pointer* QObjectData*, never to
-    // QObject*: a ref holds a private object's address. Callers that need the
-    // QObject use .get(). (An implicit QObject* conversion made `d->parent == o`
-    // compare through two different types, and GCC silently used the integer
-    // value of the ref instead of decoding it.)
+    // A ref converts to QObjectData* (the private) for d_func(); the QObject it
+    // names is object(). The conversion is deliberately not to QObject*, because
+    // that made `d->parent == o` compare two different types.
     Q_CORE_EXPORT operator QObjectData *() const noexcept;
     operator const QObjectData *() const noexcept { return dptr(); }
     std::uint32_t debugRef() const noexcept { return m_ref; }

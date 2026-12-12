@@ -5,9 +5,13 @@
 #include "qobjectarena_p.h"
 
 #include <QtCore/qglobal.h>
+#include <QtCore/qconstructormacros.h>
 #include <QtCore/qtenvironmentvariables.h>
 
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <new>
 
 #if defined(Q_OS_UNIX)
 #  include <sys/mman.h>
@@ -19,35 +23,85 @@ QT_BEGIN_NAMESPACE
 
 namespace QtObjectArena {
 
-QObject *QObjectRef::get() const noexcept
+/*!
+    \internal
+    Strict mode: instead of aborting on the first object we cannot represent, make
+    the *reachability* requirement explicit and testable. With QT_OBJECT_ARENA_STRICT=1
+    the arena refuses to run half-on: either every object is below 4 GiB or the
+    process fails at startup, never in the middle of a signal delivery.
+*/
+bool strictMode()
 {
-    return reinterpret_cast<QObject *>(static_cast<std::uintptr_t>(m_ref));
+    static const bool strict = [] {
+        const QByteArray v = qgetenv("QT_OBJECT_ARENA_STRICT");
+        return !v.isEmpty() && v != "0";
+    }();
+    return strict;
 }
 
-QObjectData *QObjectRef::dptr() const noexcept
+QObjectData *QObjectRef::get() const noexcept
 {
-    return reinterpret_cast<QObjectData *>(static_cast<std::uintptr_t>(m_ref));
+    // qGetPtrHelper()->get() feeds d_func(), which wants the private.
+    return privateForObject(object());
 }
 
-QObjectRef::operator QObjectData *() const noexcept
+// get() is the private; a QObject* conversion is the object. Both are one 32-bit
+// value, differing only in the caller-owned-private lookup (a registry miss
+// returns the address itself).
+
+
+QObjectData *QObjectRef::privData() const noexcept
 {
-    return dptr();
+    return privateForObject(object());
 }
 
-QObjectData *QObjectRef::operator->() const noexcept
+QObjectData *QObjectRef::privateOf(const QObject *self) noexcept
 {
-    return dptr();
+    return privateForObject(self);
 }
 
 void QObjectRef::setFromRaw(const QObjectData *o) noexcept
 {
     // Above 4 GiB: no ref can represent it. Refuse loudly rather than truncate.
+    // In strict mode this is expected never to happen: the process would not have
+    // started (see the early constructor and QObject::operator new).
     const auto address = reinterpret_cast<std::uintptr_t>(o);
     if (Q_UNLIKELY((address >> 32) != 0)) {
+        if (strictMode()) {
+            qFatal("QtObjectArena (strict): object at %p, or the caller-owned private handed "
+                   "to it, is above 4 GiB. Every QObject and every QObjectPrivate must be "
+                   "allocated inside the arena. Unset QT_OBJECT_ARENA_STRICT to allow the "
+                   "non-arena fallback.", o);
+        }
         qFatal("QtObjectArena: object at %p is above 4 GiB and cannot be referenced; "
                "QT_OBJECT_ARENA must be off or the arena incomplete.", o);
     }
     m_ref = static_cast<std::uint32_t>(address);
+}
+
+void QObjectRef::setFromRawCounted(const QObject *self) noexcept
+{
+    // The ref always holds the *QObject* address. For an object from
+    // QObject::operator new the private sits at that same address, so d_func()
+    // (which reads the ref through qGetPtrHelper and reinterprets to
+    // QObjectPrivate) is exact. For a caller-owned private the ref holds `self`
+    // and the private is found by q_ptr -> QObject::d_func() lookups that start
+    // from the object, so the object stays usable while the private itself may
+    // be unreachable for other objects' refs.
+    const auto a = reinterpret_cast<std::uintptr_t>(self);
+    if (Q_LIKELY((a >> 32) == 0)) {
+        m_ref = static_cast<std::uint32_t>(a);
+        return;
+    }
+    // The object itself is out of reach (a stack or static QObject). Count it;
+    // strict mode makes it a startup failure.
+    noteEscape();
+    if (strictMode()) {
+        qFatal("QtObjectArena (strict): QObject at %p is above 4 GiB. Every QObject must be "
+               "allocated with QObject::operator new, or built on a below-4-GiB stack.",
+               self);
+    }
+    m_ref = static_cast<std::uint32_t>(a);
 }
 
 QObjectRef &QObjectRef::operator=(QObject *p) noexcept
@@ -83,6 +137,12 @@ struct Window
     std::size_t committed = 0;
     std::size_t used = 0;
 };
+
+// Escape accounting: how many objects were allocated outside the arena, i.e.
+// how many QObjectPrivates can never be represented by a ref. In strict mode
+// the first one is fatal; in the default mode tests and operators can read the
+// counter, and it is what the V0 gate in PLAN.md §24.3 asks for.
+std::atomic<int> g_escapeCount{0};
 
 Window g_windows[Config::MaxWindows];
 int g_windowCount = 0;         // reserved
@@ -121,6 +181,26 @@ bool enabled()
 }
 
 #if defined(Q_OS_UNIX)
+
+namespace {
+// Caller-owned privates, by the object they belong to. Written once per such
+// object (QThread, QCoreApplication, adopted threads), never in an object's own
+// construction path beyond one hash probe in d_func().
+struct PrivEntry { const QObject *self; const QObjectData *priv; };
+// Indexed by (address >> 4) & (N-1): every entry is a private object, at least
+// 8-byte aligned. A collision means the second private is not found, which is
+// the pre-registry behaviour -- never a wrong answer.
+enum { PrivSlots = 4096, PrivMask = PrivSlots - 1 };
+PrivEntry g_priv[PrivSlots];
+
+QObjectData *lookupPrivate(const QObject *self) noexcept
+{
+    const PrivEntry &e = g_priv[(std::uintptr_t(self) >> 4) & PrivMask];
+    if (e.self == self)
+        return const_cast<QObjectData *>(e.priv);
+    return nullptr;
+}
+} // namespace
 
 int reserve()
 {
@@ -213,7 +293,7 @@ void *allocate(std::size_t size)
     return nullptr;
 }
 
-const bool g_allocationHooked = false;
+const bool g_allocationHooked = true;
 
 bool allocationActive()
 {
@@ -222,6 +302,70 @@ bool allocationActive()
     // have every allocation go to glibc if the allocator is not hooked up.
     return g_allocationHooked && g_windowCount > 0;
 }
+
+void *allocateObject(std::size_t size, std::size_t align)
+{
+    // Every QObject goes through here (patch 0005). If the arena cannot serve
+    // it, the object's private could not be referenced, so:
+    //  - strict mode: fail at startup, loudly, rather than at some later signal;
+    //  - default:    ::operator new, counted, and QObjectRef refuses it later.
+    void *p = allocate(size);
+    if (p && align > Config::Granularity) {
+        // The arena bump pointer is 16-byte aligned; a 32-byte-aligned class (or
+        // an over-aligned derived class) needs its own slot.
+        std::size_t slack = align - Config::Granularity;
+        p = nullptr;                       // request a fresh aligned slice instead
+        void *raw = allocate(size + slack);
+        if (raw)
+            p = reinterpret_cast<void *>(
+                (reinterpret_cast<std::uintptr_t>(raw) + align - 1) & ~(align - 1));
+    }
+    if (!p) {
+        g_escapeCount.fetch_add(1, std::memory_order_relaxed);
+        if (strictMode()) {
+            qFatal("QtObjectArena (strict): out of arena space for a %zu-byte object with "
+                   "%zu-byte alignment. Every QObject must fit below 4 GiB.",
+                   size, align);
+        }
+        p = ::operator new(size, std::align_val_t(align));
+    }
+    return p;
+}
+
+QObjectData *privateForObject(const QObject *self) noexcept
+{
+    if (auto *p = lookupPrivate(self))
+        return const_cast<QObjectData *>(p);
+    return const_cast<QObjectData *>(reinterpret_cast<const QObjectData *>(self));
+}
+
+QObjectData *privateFor(const QObjectRef &r) noexcept
+{
+    return privateForObject(r.object());
+}
+
+void registerPrivate(const QObjectData *o, const QObject *self) noexcept
+{
+    if (reinterpret_cast<std::uintptr_t>(o) == reinterpret_cast<std::uintptr_t>(self))
+        return;                                      // shared address: nothing to record
+    PrivEntry &e = g_priv[(std::uintptr_t(self) >> 4) & PrivMask];
+    e.self = self;
+    e.priv = o;
+}
+
+bool owns(const void *ptr) noexcept
+{
+    const auto a = reinterpret_cast<std::uintptr_t>(ptr);
+    for (int i = 0; i < g_windowCount; ++i) {
+        const auto base = reinterpret_cast<std::uintptr_t>(g_windows[i].base);
+        if (a >= base && a < base + g_windows[i].used)
+            return true;
+    }
+    return false;
+}
+
+int escapeCount() noexcept { return g_escapeCount.load(std::memory_order_relaxed); }
+void noteEscape() noexcept { g_escapeCount.fetch_add(1, std::memory_order_relaxed); }
 
 Usage usage()
 {
@@ -246,9 +390,51 @@ int reserve() { return 0; }
 void release() {}
 void *allocate(std::size_t) { return nullptr; }
 bool allocationActive() { return false; }
+QObjectData *privateForObject(const QObject *) noexcept { return nullptr; }
+QObjectData *privateFor(const QObjectRef &) noexcept { return nullptr; }
+void registerPrivate(const QObjectData *, const QObject *) noexcept {}
+
+int escapeCount() noexcept { return g_escapeCount.load(std::memory_order_relaxed); }
+void noteEscape() noexcept { g_escapeCount.fetch_add(1, std::memory_order_relaxed); }
+
 Usage usage() { Usage u{}; u.exhausted = -1; return u; }
 
 #endif
+
+/*!
+    \internal
+    V0: claim the arena before QtCore has initialised anything.
+
+    A lazy reserve (the first QObject::operator new) is too late: by then glibc has
+    placed its heap and the candidate windows may be gone, and a process that
+    already created QObjects would have to un-do them. This constructor runs at
+    load time of libQt6Core, before main(), and claims every window it can. It is
+    a no-op when QT_OBJECT_ARENA=0, so a broken build stays recoverable.
+
+    Ordering caveat that this cannot fix on its own: libc's own initialisation runs
+    before any DSO constructor. libQt6Core's constructor here is therefore early
+    enough for Qt plugins and Qt's own allocations, but not for libc's. That is why
+    the windows are *refused* rather than silently shifted when already taken
+    (see reserve()), and why strict mode refuses to run at all if none is left.
+*/
+static void q32ReserveArenaAtLoad()
+{
+    if (!enabled())
+        return;
+    const int n = reserve();
+    if (strictMode() && n == 0) {
+        qFatal("QtObjectArena (strict): no window below 4 GiB could be claimed at load "
+               "time. Something mapped into the low address space before libQt6Core "
+               "loaded. Unset QT_OBJECT_ARENA_STRICT to allow the non-arena fallback.");
+    }
+    if (qEnvironmentVariableIsSet("QT_OBJECT_ARENA_DEBUG")) {
+        const Usage u = usage();
+        fprintf(stderr, "QtObjectArena: %d window(s), %.1f MiB capacity at load time%s\n",
+                n, double(u.capacity) / 1048576.0,
+                strictMode() ? " (strict)" : "");
+    }
+}
+Q_CONSTRUCTOR_FUNCTION(q32ReserveArenaAtLoad)
 
 } // namespace QtObjectArena
 

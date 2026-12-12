@@ -49,6 +49,22 @@ class QObject;
 
 namespace QtObjectArena {
 
+class QObjectRef;
+Q_CORE_EXPORT QObjectData *privateFor(const QObjectRef &r) noexcept;
+
+// The private that belongs to a QObject whose d-pointer is a ref (used by
+// Q_DECLARE_PRIVATE's d_func()). For an arena object it is the object's own
+// address; a caller-owned private is found by lookup.
+Q_CORE_EXPORT QObjectData *privateForObject(const QObject *self) noexcept;
+
+// Inside QObject's own constructor we know which private was handed in, so no
+// registry lookup is needed (and none is correct yet: the object's own members are
+// not initialised). Every other translation unit uses QObject::d_func().
+Q_INLINE_TEMPLATE QObjectData *qobjectPrivateFor(QObjectData *fromRef, QObjectData *handedIn) noexcept
+{
+    return handedIn;   // the caller-owned private always wins when there is one
+}
+
 // QObjectRef is one 32-bit word holding an absolute address below 4 GiB. It
 // lives in qobjectarena_c.h so qobject.h / qobjectdefs.h can include it without
 // pulling in the arena's API.
@@ -60,11 +76,15 @@ namespace QtObjectArena {
 // NOTE: for the qtbase build these definitions must be found before any
 // translation unit can call them -- hence the .cpp is compiled into
 // QtCore, not into a plugin.
-bool enabled();
+Q_CORE_EXPORT bool enabled();
+
+// QT_OBJECT_ARENA_STRICT=1 turns "an object outside the arena" from a tolerated
+// fallback into a startup failure. Tests set it; users do not.
+Q_CORE_EXPORT bool strictMode();
 
 // Returns true once the windows are reserved *and* QObject::operator new is
 // wired to this arena (patch 0005). Until then allocate() is never called.
-bool allocationActive();
+Q_CORE_EXPORT bool allocationActive();
 
 /* ------------------------------------------------------------------------ */
 /* The arena                                                                 */
@@ -81,26 +101,44 @@ struct Config
 
 // Reserve every window we can claim below 4 GiB. Returns the number reserved.
 // Safe to call more than once; later calls are no-ops.
-int reserve();
+Q_CORE_EXPORT int reserve();
 
 // Release the windows. Only on QCoreApplication destruction, after every
 // QObject is gone.
-void release();
+Q_CORE_EXPORT void release();
 
 // Bump-allocate `size` bytes (16-byte granularity) from the current window,
 // moving to the next window when it is full. Returns nullptr when every window
 // is exhausted -- the caller then falls back to ::operator new.
-void *allocate(std::size_t size);
+Q_CORE_EXPORT void *allocate(std::size_t size);
 
 // Set by patch 0005 when QObject::operator new is redirected to allocate().
 // Lives in the namespace so a test can flip it; the shipped build reads false
 // until that patch lands.
-extern const bool g_allocationHooked;
+Q_CORE_EXPORT extern const bool g_allocationHooked;
+
+// The allocator patch 0005 installs: bump-allocate `size` bytes for a QObject
+// and its private. Strict mode refuses any object that cannot come from here.
+Q_CORE_EXPORT void *allocateObject(std::size_t size, std::size_t align = Config::Granularity);
+
+// True if `ptr` came from allocateObject(). Used by QObject::operator delete.
+Q_CORE_EXPORT bool owns(const void *ptr) noexcept;
+
+// The private that belongs to the object stored in a ref. Normally they share an
+// address; for a caller-owned private (QThread, QCoreApplication) the object's
+// constructor registered the private, and this returns it.
+
+Q_CORE_EXPORT void registerPrivate(const QObjectData *o, const QObject *self) noexcept;
+
+// How many objects have been allocated outside the arena since startup. V0's
+// gate: the number must be 0 for a run of the suite in strict mode.
+Q_CORE_EXPORT int escapeCount() noexcept;
+Q_CORE_EXPORT void noteEscape() noexcept;
 
 // Free space, for tests and for the exhaustion path. `exhausted` is the first
 // window that cannot fit a further request.
 struct Usage { std::size_t committed, capacity; int exhausted; };
-Usage usage();
+Q_CORE_EXPORT Usage usage();
 
 } // namespace QtObjectArena
 

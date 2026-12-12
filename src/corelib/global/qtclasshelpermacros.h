@@ -138,6 +138,7 @@ template <typename Ptr> inline auto qGetPtrHelper(Ptr &ptr) noexcept -> decltype
 
 class QObject;
 class QObjectPrivate;
+
 namespace QtPrivate {
     template <typename ObjPrivate> void assertObjectType(QObjectPrivate *d);
     inline const QObject *getQObject(const QObjectPrivate *d);
@@ -159,6 +160,8 @@ namespace QtPrivate {
 
 #define Q_DECLARE_PUBLIC(Class)                                    \
     inline Class* q_func() noexcept { return static_cast<Class *>(q_ptr); } \
+    /* QObjectData::q_ptr is set by QObject itself; a QObjectPrivate built via */ \
+    /* QObject::operator new shares its address with the QObject (ref mode).  */ \
     inline const Class* q_func() const noexcept { return static_cast<const Class *>(q_ptr); } \
     friend class Class; \
     friend const QObject *QtPrivate::getQObject(const QObjectPrivate *d); \

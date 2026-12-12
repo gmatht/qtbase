@@ -113,6 +113,19 @@ class Q_CORE_EXPORT QObject
     Q_DECLARE_PRIVATE(QObject)
 
 public:
+    // Every QObject is allocated from the arena (qobjectarena_p.h). With the
+    // arena off these fall back to the global operator new/delete unchanged.
+    static void *operator new(std::size_t size);
+    static void operator delete(void *ptr, std::size_t size) noexcept;
+#if defined(__cpp_aligned_new)
+    static void *operator new(std::size_t size, std::align_val_t align);
+    static void operator delete(void *ptr, std::size_t size, std::align_val_t align) noexcept;
+#endif
+    // Declaring any operator new hides the placement form, which QMetaType uses
+    // to construct types in caller-provided storage.
+    static void *operator new(std::size_t size, void *where) noexcept { return where; }
+    static void operator delete(void *, void *) noexcept {}
+
     Q_INVOKABLE explicit QObject(QObject *parent = nullptr);
     virtual ~QObject();
 
@@ -354,7 +367,7 @@ public:
     // this header: the ref stores the private's address, and QObjectData is its
     // first subobject, so the reinterpret is the same address.
     inline QObject *parent() const
-    { return reinterpret_cast<QObjectData *>(qGetPtrHelper(d_ptr))->parent.get(); }
+    { return reinterpret_cast<QObjectData *>(qGetPtrHelper(d_ptr))->parent.object(); }
 
     inline bool inherits(const char *classname) const
     {
