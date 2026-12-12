@@ -100,6 +100,10 @@ public:
     // For QObject's constructor: the ref names `self`, counted as an escape when
     // that address is above 4 GiB (fatal in strict mode).
     Q_CORE_EXPORT void setFromRawCounted(const QObject *self) noexcept;
+
+    // The bare 32-bit value. Used where a pointer's *identity* is all that is
+    // needed and its width must match a field (the atomics in V4).
+    std::uint32_t rawBits() const noexcept { return m_ref; }
     operator bool() const noexcept { return m_ref != 0; }
 
     // What a d-pointer has to return to d_func(): the *private*. For an arena
