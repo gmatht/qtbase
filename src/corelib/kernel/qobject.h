@@ -113,6 +113,16 @@ class Q_CORE_EXPORT QObject
     Q_DECLARE_PRIVATE(QObject)
 
 public:
+    // V2a: the vptr is a 32-bit field of our own, so the object is 8 bytes and
+    // 4-aligned. Every virtual in this class still exists (moc dispatches through
+    // qt_static_metacall), but the compiler no longer emits or uses a vtable
+    // pointer here: virtual calls go through QObject::qt_virtual_* below, and moc's
+    // code obtains the metaobject from qt_metaobject().
+    //   sizeof(QObject) == 8: { uint32 vptr; QObjectRef d_ptr; }
+    // See Qt32.md §33 for the encoding of the vptr and §27 for why the tables it
+    // points at must be below 4 GiB.
+    static constexpr bool q32_vptr = true;
+
     // Every QObject is allocated from the arena (qobjectarena_p.h). With the
     // arena off these fall back to the global operator new/delete unchanged.
     static void *operator new(std::size_t size);
