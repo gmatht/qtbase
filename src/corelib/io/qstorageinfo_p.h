@@ -61,6 +61,11 @@ protected:
     void retrieveUrlProperties(bool initRootPath = false);
     void retrieveLabel();
 #elif defined(Q_OS_LINUX)
+    // Linux declares initRootPath() below as part of the MountInfo helpers, but
+    // the platform code (qstorageinfo_unix.cpp) calls it from doStat(); the
+    // Android branch of that file needs it declared here too. Harmless duplicate
+    // declaration, and it is what Q_OS_UNIX does for the other Unix targets.
+    void initRootPath();
     void retrieveVolumeInfo();
 
 public:

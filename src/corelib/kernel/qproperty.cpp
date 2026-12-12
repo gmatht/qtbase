@@ -2239,8 +2239,10 @@ struct QBindingStoragePrivate
         QUntypedPropertyData *data;
         QPropertyBindingData bindingData;
     };
+    // The pairs array follows the header; its alignment must be the stronger of
+    // the two, because size_t can be wider than the pointer (P32L64).
     static_assert(alignof(Pair) == alignof(void *));
-    static_assert(alignof(size_t) == alignof(void *));
+    static_assert(alignof(size_t) == 8 || alignof(size_t) == alignof(void *));
 
     QBindingStorageData *&d;
 

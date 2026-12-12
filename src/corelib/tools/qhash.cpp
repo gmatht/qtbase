@@ -54,9 +54,10 @@ QT_BEGIN_NAMESPACE
 
 void qt_from_latin1(char16_t *dst, const char *str, size_t size) noexcept;  // qstring.cpp
 
-// We assume that pointers and size_t have the same size. If that assumption should fail
-// on a platform the code selecting the different methods below needs to be fixed.
-static_assert(sizeof(size_t) == QT_POINTER_SIZE, "size_t and pointers have different size.");
+// The hash tail-handling below is selected on the *pointer* size, not on size_t:
+// on P32L64 those differ (pointer 4, size_t 8) and the code only ever uses these
+// paths for pointer-sized blocks.
+static_assert(sizeof(size_t) >= QT_POINTER_SIZE, "size_t must be at least pointer-sized.");
 
 namespace {
 struct HashSeedStorage

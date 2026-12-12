@@ -1537,6 +1537,13 @@ inline QString operator+(QStringView lhs, const QString &rhs)
     QString ret{lhs.size() + rhs.size(), Qt::Uninitialized};
     return ret.assign(lhs).append(rhs);
 }
+// QStringView + QStringView: the mirror of the pair above. Not every target can
+// convert one side to QString implicitly (P32L64 cannot), so provide it directly.
+inline QString operator+(QStringView lhs, QStringView rhs)
+{
+    QString ret{lhs.size() + rhs.size(), Qt::Uninitialized};
+    return ret.assign(lhs).append(rhs);
+}
 
 #  if !defined(QT_NO_CAST_FROM_ASCII) && !defined(QT_RESTRICTED_CAST_FROM_ASCII)
 QT_ASCII_CAST_WARN inline QString operator+(const QString &s1, const char *s2)

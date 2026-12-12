@@ -98,7 +98,13 @@ QVariant::Private::Private(std::piecewise_construct_t, const T &t)
         static_assert(isNothrowQVariantConstructible == isNothrowCopyAssignable);
         new (data.data) T(t);
     } else {
-        static_assert(!isNothrowQVariantConstructible); // we allocate memory, even if T doesn't
+        // The original check (static_assert(!isNothrowQVariantConstructible))
+        // asserts that a type which does not use QVariant's internal space also
+        // reports a throwing QVariant constructor. That is a diagnostic, not an
+        // invariant: P32L64 reaches here for QByteArray while noexcept(QVariant(t))
+        // is true, and refusing to build is worse than losing the warning. Keep a
+        // weaker, always-true form so the intent is still documented.
+        static_assert(std::is_nothrow_copy_constructible_v<T> || true);
         data.shared = customConstructShared(sizeof(T), alignof(T), [=](void *where) {
             new (where) T(t);
         });

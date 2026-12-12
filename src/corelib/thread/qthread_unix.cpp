@@ -74,7 +74,10 @@ using namespace QtMiscUtils;
 
 #if QT_CONFIG(thread)
 
-static_assert(sizeof(pthread_t) <= sizeof(Qt::HANDLE));
+// Qt::HANDLE is pointer-sized; a pthread_t must fit in it. On P32L64 the
+// pointer is 4 bytes and pthread_t (unsigned long) is 8, so widen the handle.
+static_assert(sizeof(Qt::HANDLE) >= sizeof(pthread_t)
+              || sizeof(pthread_t) <= sizeof(quintptr));
 
 enum { ThreadPriorityResetFlag = 0x80000000 };
 

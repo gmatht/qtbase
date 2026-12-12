@@ -1121,7 +1121,7 @@ static QString wrapText(const QString &names, int optionNameMaxWidth, const QStr
             const qsizetype numChars = breakAt - lineStart;
             //qDebug() << "breakAt=" << description.at(breakAt) << "breakAtSpace=" << breakAtSpace << lineStart << "to" << breakAt << description.mid(lineStart, numChars);
             text += indentation + nextNameSection().leftJustified(optionNameMaxWidth) + u' ';
-            text += QStringView{description}.mid(lineStart, numChars) + nl;
+            text += QStringView{description}.mid(lineStart, numChars) + QString(nl);
             x = 0;
             lastBreakable = -1;
             lineStart = nextLineStart;
