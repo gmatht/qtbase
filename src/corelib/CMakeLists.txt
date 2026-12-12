@@ -183,6 +183,7 @@ qt_internal_add_module(Core
         kernel/qobject_impl.h
         kernel/qobjectarena.cpp kernel/qobjectarena_p.h kernel/qobjectarena_c.h
         kernel/q32vtable.cpp kernel/q32vtable_p.h
+        kernel/qobjectreflist_p.h
         kernel/qobjectcleanuphandler.cpp kernel/qobjectcleanuphandler.h
         kernel/qobjectdefs.h
         kernel/qobjectdefs_impl.h
