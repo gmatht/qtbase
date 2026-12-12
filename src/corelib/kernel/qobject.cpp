@@ -2279,7 +2279,7 @@ void QObjectPrivate::setParent_helper(QObject *o)
 #ifdef QT_DEBUG
     const auto checkForParentChildLoops = qScopeGuard([&](){
         int depth = 0;
-        auto p = parent;
+        auto p = parent.object();   // parent is a 32-bit ref
         while (p) {
             if (++depth == CheckForParentChildLoopsWarnDepth) {
                 qWarning("QObject %p (class: '%s', object name: '%s') may have a loop in its parent-child chain; "

@@ -46,6 +46,7 @@
 QT_BEGIN_NAMESPACE
 
 class QObject;
+class QObjectData;
 
 namespace QtObjectArena {
 

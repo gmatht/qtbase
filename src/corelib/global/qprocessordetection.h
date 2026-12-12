@@ -187,7 +187,15 @@
 #  define Q_PROCESSOR_X86       6
 #  define Q_PROCESSOR_X86_64
 #  define Q_BYTE_ORDER Q_LITTLE_ENDIAN
-#  define Q_PROCESSOR_WORDSIZE   8
+   // P32L64: x86-64 with 32-bit pointers. The *word* size there is the pointer
+   // size, not 8: qptrdiff/qintptr are pointer-sized, and qtypes.h's
+   // "sizeof(ptrdiff_t) == sizeof(size_t)" holds because ptrdiff_t follows the
+   // pointer (int) while size_t stays 64-bit (long).
+#  if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
+#    define Q_PROCESSOR_WORDSIZE 4
+#  else
+#    define Q_PROCESSOR_WORDSIZE 8
+#  endif
 
 /*
     Itanium (IA-64) family, no revisions or variants

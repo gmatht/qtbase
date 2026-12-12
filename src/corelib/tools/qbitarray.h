@@ -50,12 +50,19 @@ class Q_CORE_EXPORT QBitArray
     {
         Q_ASSERT(size_t(i) < size_t(ba.size()));
         struct R {
-            decltype(ba.d[1]) byte;
+            // `decltype(ba.d[1])` is an unevaluated operand, so it picks the
+            // *built-in* operator[] candidate as well and becomes ambiguous
+            // wherever Qt's overload cannot win outright (P32L64, 64-bit
+            // qsizetype vs 32-bit int). This expression is the same type.
+            decltype((ba.d)[qsizetype(1)]) byte;
             uchar bitMask;
         };
         qsizetype byteIdx = i >> 3;
         qsizetype bitIdx = i & 7;
-        return R{ ba.d[1 + byteIdx], uchar(1U << bitIdx) };
+        // P32L64: qsizetype is 64-bit while this index type is the target's
+        // int/size_t-convertible value, so `1 + byteIdx` is ambiguous between
+        // QByteArray's built-in and Qt's operator[] overloads. Name the type.
+        return R{ ba.d[qsizetype(1 + byteIdx)], uchar(1U << bitIdx) };
     }
 
     QBitArray inverted_inplace() &&;

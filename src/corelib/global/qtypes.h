@@ -272,6 +272,35 @@ using qsizetype = QIntegerForSizeof<std::size_t>::Signed;
 #error Unsupported platform (unknown value for SIZE_MAX)
 #endif
 
+// P32L64 (x86-64 with 32-bit pointers, 64-bit size_t) breaks the usual
+// "pointer == size_t == qptrdiff" identity: quintptr/qintptr/qptrdiff follow the
+// pointer (4 bytes) while size_t and qsizetype stay 64-bit. The PRI* strings
+// above therefore have to be chosen per type, not from SIZE_MAX alone.
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
+#  undef PRIuQUINTPTR
+#  define PRIuQUINTPTR "u"
+#  undef PRIxQUINTPTR
+#  define PRIxQUINTPTR "x"
+#  undef PRIXQUINTPTR
+#  define PRIXQUINTPTR "X"
+#  undef PRIoQUINTPTR
+#  define PRIoQUINTPTR "o"
+#  undef PRIdQPTRDIFF
+#  define PRIdQPTRDIFF "d"
+#  undef PRIiQPTRDIFF
+#  define PRIiQPTRDIFF "i"
+#  undef PRIdQINTPTR
+#  define PRIdQINTPTR "d"
+#  undef PRIiQINTPTR
+#  define PRIiQINTPTR "i"
+#endif
+#if defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ == 8 && defined(__SIZEOF_LONG__) && __SIZEOF_LONG__ == 8
+#  undef PRIdQSIZETYPE
+#  define PRIdQSIZETYPE "ld"
+#  undef PRIiQSIZETYPE
+#  define PRIiQSIZETYPE "li"
+#endif
+
 // Define a native float16 type
 namespace QtPrivate {
 #if defined(__STDCPP_FLOAT16_T__)
