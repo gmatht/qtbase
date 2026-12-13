@@ -28,11 +28,49 @@ QT_BEGIN_NAMESPACE
 class QObject;
 class QObjectData;
 
+// Defined in qobjectarena.cpp; declared here because d_func() consults it.
+// (no arena-state query is exposed here: d_func() reaches the arena through
+// QObjectRef::dptrIfArena(), so qobjectarena_c.h stays independent of it)
+
 namespace QtObjectArena {
 
 class QObjectRef
 {
 public:
+    // Can this address be held in a ref? Testable without constructing anything,
+    // so a caller can decide before it builds an object (a stack QObject, say).
+    static bool isRepresentable(const QObject *self) noexcept
+    {
+        return (reinterpret_cast<std::uintptr_t>(self) >> 32) == 0;
+    }
+
+    // d_func() over a d-pointer: d_ptr is a ref, and its private is what
+    // d_func() returns. Out of line like the other accessors, for the same
+    // reason: an inline decode lets the optimiser keep a 64-bit copy across the
+    // store. An ordinary d-pointer (an internal class of a QObject, or a d_ptr
+    // inherited from a non-QObject base) is already its own private, which is
+    // the pre-arena behaviour.
+    static QObjectData *dptrOf(const QObjectRef &r) noexcept
+    {
+        return r.dptrIfArena();
+    }
+
+    // The plain cast for a d-pointer that is not a ref (an internal class of a
+    // QObject, a d_ptr inherited from a non-QObject base, or the host tools'
+    // copy of a Qt class): the d-pointer already is the private, which is the
+    // pre-arena behaviour.
+    static QObjectData *asPlain(const void *self) noexcept
+    {
+        return const_cast<QObjectData *>(static_cast<const QObjectData *>(self));
+    }
+    template <typename T> static QObjectData *dptrOf(const T &p) noexcept
+    {
+        // Type-eroded on purpose: the shapes (std::unique_ptr, QScopedPointer,
+        // a raw pointer to a non-QObjectData private) are not convertible to
+        // QObjectData*, and the value is returned to d_func() by its own cast.
+        return asPlain(static_cast<const void *>(qGetPtrHelper(p)));
+    }
+
     QObjectRef() = default;
     QObjectRef(std::nullptr_t) noexcept {}
     // The one constructor that actually stores: a full-width integer, so an
@@ -97,8 +135,10 @@ public:
     // comment on get()/dptr() below.
     Q_CORE_EXPORT void setFromRaw(const QObjectData *o) noexcept;
 
-    // For QObject's constructor: the ref names `self`, counted as an escape when
-    // that address is above 4 GiB (fatal in strict mode).
+    // For QObject's constructor: the ref names `self`. An address that a 32-bit
+    // ref cannot represent is a hard error (see setFromRawCounted's definition):
+    // there is no safe value to store, because a truncated address aliases an
+    // arena object.
     Q_CORE_EXPORT void setFromRawCounted(const QObject *self) noexcept;
 
     // The bare 32-bit value. Used where a pointer's *identity* is all that is
@@ -110,6 +150,15 @@ public:
     // object that is the object's own address; a caller-owned private is found
     // by lookup. (get() is the QObject the ref names -- qGetPtrHelper calls it.)
     Q_CORE_EXPORT QObjectData *privData() const noexcept;
+
+    // d_func()'s decode. With the arena on, d_ptr is a ref and its private is
+    // what d_func() returns. With the arena off nothing was stored and d_ptr
+    // stands where a plain d-pointer did, so d_func() gets the d-pointer itself
+    // (pre-arena behaviour). Out of line on purpose: the decode must never be
+    // inlined into a function that also stores to the ref, or the optimiser
+    // keeps a 64-bit copy of the address across the store.
+    Q_CORE_EXPORT QObjectData *dptrIfArena() const noexcept;
+
     // The same lookup for a raw QObject*: Q_DECLARE_PRIVATE expands in every
     // subclass' header, where the d-pointer's private is needed before any
     // QObjectRef method exists.
@@ -138,6 +187,12 @@ static_assert(alignof(QObjectRef) == 4, "QObjectRef must be 4-byte aligned");
 
 } // namespace QtObjectArena
 
+// What Q_DECLARE_PRIVATE's d_func() resolves its d-pointer to: the private that
+// belongs to the object the ref names (its own address for an arena object, the
+// registered private for a caller-owned one). A d-pointer that is not a ref
+// keeps its plain value.
+#undef QT_OBJECT_ARENA_DPTR   // the plain-cast default from qtclasshelpermacros.h
+#define QT_OBJECT_ARENA_DPTR(dptr) QtObjectArena::QObjectRef::dptrOf(dptr)
 
 QT_END_NAMESPACE
 

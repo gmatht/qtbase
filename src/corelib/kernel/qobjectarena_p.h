@@ -125,6 +125,11 @@ Q_CORE_EXPORT void *allocateObject(std::size_t size, std::size_t align = Config:
 // True if `ptr` came from allocateObject(). Used by QObject::operator delete.
 Q_CORE_EXPORT bool owns(const void *ptr) noexcept;
 
+// Give `size` bytes back. NOT yet called from QObject::operator delete: V0's
+// arena is forward-only (see qobjectarena.cpp and PLAN.md §3 0005b). Kept so the
+// reclamation work has its entry point.
+Q_CORE_EXPORT void freeObject(void *ptr, std::size_t size) noexcept;
+
 // The private that belongs to the object stored in a ref. Normally they share an
 // address; for a caller-owned private (QThread, QCoreApplication) the object's
 // constructor registered the private, and this returns it.

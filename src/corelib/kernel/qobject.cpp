@@ -922,9 +922,9 @@ static bool check_parent_thread(QObject *parent,
     \internal
     V0: the arena is the only source of QObject storage. See qobjectarena_p.h.
 
-    `operator delete` takes the size so the arena can pop the allocation when it
-    is the most recent one; anything else is reclaimed by the arena's own sweep
-    (patch 0005b) or left for release().
+    `operator delete` takes the size so the arena can reclaim by size class: the
+    most recent allocation shrinks the bump pointer, anything else goes on the
+    free list of *exactly that size* (Qt32.md §50).
 */
 void *QObject::operator new(std::size_t size)
 {
@@ -935,9 +935,15 @@ void *QObject::operator new(std::size_t size)
 
 void QObject::operator delete(void *ptr, std::size_t size) noexcept
 {
+    // Deletion order: the derived destructor frees the private first, then
+    // QObject's part runs, then we are here. The arena therefore reclaims by
+    // *exact size* only (Qt32.md §50, PLAN.md 0005b): a slot freed at one size is
+    // never handed out for another, so nothing in it can be over- or under-written
+    // by the next object of that size.
     if (QtObjectArena::enabled() && QtObjectArena::owns(ptr))
-        return;                        // arena memory is reclaimed by the arena
-    ::operator delete(ptr, size);
+        QtObjectArena::freeObject(ptr, size);
+    else
+        ::operator delete(ptr, size);
 }
 
 #if defined(__cpp_aligned_new)
@@ -950,8 +956,12 @@ void *QObject::operator new(std::size_t size, std::align_val_t align)
 
 void QObject::operator delete(void *ptr, std::size_t size, std::align_val_t align) noexcept
 {
-    if (QtObjectArena::enabled() && QtObjectArena::owns(ptr))
+    // allocateObject() served an over-aligned object from a slot of
+    // (size + align - granularity) bytes, so that is the size to give back.
+    if (QtObjectArena::enabled() && QtObjectArena::owns(ptr)) {
+        QtObjectArena::freeObject(ptr, size);
         return;
+    }
     ::operator delete(ptr, size, align);
 }
 #endif

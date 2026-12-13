@@ -137,6 +137,7 @@ template <typename Ptr> inline auto qGetPtrHelper(Ptr &ptr) noexcept -> decltype
 { static_assert(noexcept(ptr.get()), "Smart d pointers for Q_DECLARE_PRIVATE must have noexcept get()"); return ptr.get(); }
 
 class QObject;
+class QObjectData;
 class QObjectPrivate;
 
 namespace QtPrivate {
@@ -144,11 +145,21 @@ namespace QtPrivate {
     inline const QObject *getQObject(const QObjectPrivate *d);
 }
 
+// d_func() below decodes d_ptr through this hook. With compressed d-pointers
+// the public QObject header supplies QT_OBJECT_ARENA_DPTR (and its QObjectRef);
+// for anything else -- an internal class of a QObject, a d_ptr inherited from a
+// non-QObject base, the host tools' copy of a Qt class -- the d-pointer already
+// is the private and the hook is the plain cast, the pre-arena behaviour.
+#ifndef QT_OBJECT_ARENA_DPTR
+#  define QT_OBJECT_ARENA_DPTR(dptr) \
+       (static_cast<QObjectData *>(const_cast<void *>(static_cast<const void *>(qGetPtrHelper(dptr)))))
+#endif
+
 #define Q_DECLARE_PRIVATE(Class) \
     inline Class##Private* d_func() noexcept \
-    { Q_CAST_IGNORE_ALIGN(return reinterpret_cast<Class##Private *>(qGetPtrHelper(d_ptr));) } \
+    { Q_CAST_IGNORE_ALIGN(return reinterpret_cast<Class##Private *>(QT_OBJECT_ARENA_DPTR(d_ptr));) } \
     inline const Class##Private* d_func() const noexcept \
-    { Q_CAST_IGNORE_ALIGN(return reinterpret_cast<const Class##Private *>(qGetPtrHelper(d_ptr));) } \
+    { Q_CAST_IGNORE_ALIGN(return reinterpret_cast<const Class##Private *>(QT_OBJECT_ARENA_DPTR(d_ptr));) } \
     friend class Class##Private;
 
 #define Q_DECLARE_PRIVATE_D(Dptr, Class) \

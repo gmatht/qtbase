@@ -21,6 +21,9 @@
 #include <QtCore/qfunctionaltools_impl.h>
 #include "QtCore/qlist.h"
 #include "QtCore/qobject.h"
+// The d-pointer hook (QT_OBJECT_ARENA_DPTR): every QtCore private header that
+// expands Q_DECLARE_PRIVATE comes through here, so the ref decode is in place.
+#include "qobjectarena_p.h"
 #include "QtCore/qpointer.h"
 #include "QtCore/qvariant.h"
 #include "QtCore/qproperty.h"

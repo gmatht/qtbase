@@ -22,6 +22,8 @@
 #include <QtCore/qtcoreexports.h>
 #include <QtCore/qobjectarena_c.h>
 
+#include <new>      // std::nothrow_t, for the matching operator new below
+
 #include <chrono>
 
 QT_BEGIN_NAMESPACE
@@ -132,8 +134,11 @@ public:
     static void operator delete(void *ptr, std::size_t size, std::align_val_t align) noexcept;
 #endif
     // Declaring any operator new hides the placement form, which QMetaType uses
-    // to construct types in caller-provided storage.
+    // to construct types in caller-provided storage, and the nothrow form, which
+    // Qt's own sources use (QSaveFile, ...).
     static void *operator new(std::size_t size, void *where) noexcept { return where; }
+    static void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+    { return QObject::operator new(size); }
     static void operator delete(void *, void *) noexcept {}
 
     Q_INVOKABLE explicit QObject(QObject *parent = nullptr);

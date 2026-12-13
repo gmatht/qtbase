@@ -9,6 +9,7 @@
 #include <QtCore/qtenvironmentvariables.h>
 
 #include <atomic>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -50,8 +51,24 @@ QObjectData *QObjectRef::get() const noexcept
 // returns the address itself).
 
 
+QObjectData *QObjectRef::dptrIfArena() const noexcept
+{
+    if (Q_UNLIKELY(enabled()))
+        return privData();
+    // Arena off: nothing was stored (setFromRawCounted leaves d_ptr alone) and
+    // d_ptr is not decoded as a ref, so d_func() gets the d-pointer itself.
+    return const_cast<QObjectData *>(static_cast<const QObjectData *>(
+        static_cast<const void *>(&m_ref)));
+}
+
 QObjectData *QObjectRef::privData() const noexcept
 {
+    if (Q_UNLIKELY(!enabled())) {
+        // Nothing was stored in this mode (setFromRawCounted leaves d_ptr alone),
+        // so there is no ref to decode: the pre-arena d_func() answer is the
+        // d-pointer itself.
+        return const_cast<QObjectData *>(reinterpret_cast<const QObjectData *>(&m_ref));
+    }
     return privateForObject(object());
 }
 
@@ -93,18 +110,25 @@ void QObjectRef::setFromRawCounted(const QObject *self) noexcept
         m_ref = static_cast<std::uint32_t>(a);
         return;
     }
-    // The object itself is out of reach (a stack or static QObject). Count it;
-    // strict mode makes it a startup failure. The ref is left at 0 -- deliberately
-    // not a truncated address: a truncation would look like a valid arena object
-    // and point into the arena, which is precisely the aliasing this design must
-    // never produce (the object is then "unrepresentable", and d_func() says so).
+    // The object is out of reach: a stack or static QObject above 4 GiB.
     noteEscape();
-    if (strictMode()) {
-        qFatal("QtObjectArena (strict): QObject at %p is above 4 GiB. Every QObject must be "
-               "allocated with QObject::operator new, or built on a below-4-GiB stack.",
-               self);
-    }
-    m_ref = 0;
+    // With the arena disabled (the documented way out of a broken build) d_ptr is
+    // not decoded as a ref at all: QObjectRef::privData() answers with the
+    // d-pointer itself, exactly as before the arena existed. Nothing is stored,
+    // so the object keeps working.
+    if (!enabled())
+        return;
+    // With the arena on, there is no safe value to store: a truncated address
+    // aliases a live arena object, and a zero ref makes d_func() return null.
+    // The invariant therefore has to be enforced rather than recorded.
+    qFatal("QtObjectArena: QObject at %p cannot be represented by a 32-bit ref "
+           "(addresses must be below 4 GiB). Allocate the object with 'new', or build "
+           "the process image below 4 GiB (%s). Set QT_OBJECT_ARENA=0 to run without "
+           "the arena.",
+           self,
+           strictMode() ? "QT_OBJECT_ARENA_STRICT is set, so this is fatal at startup"
+                        : "e.g. run the code on a stack mapped below 4 GiB, or link with "
+                          "-Wl,-Ttext-segment=0x20000000 for a low image");
 }
 
 QObjectRef &QObjectRef::operator=(QObject *p) noexcept
@@ -131,14 +155,49 @@ QObjectRef QObjectRef::fromRaw(const QObjectData *o) noexcept
     return r;
 }
 
+// Slot layout: [ 16-byte header: size ][ the object's `size` bytes ]. The object
+// pointer is therefore always 16-byte aligned when the header starts that way,
+// and the header of any slot can be found from the object pointer.
+constexpr std::size_t HeaderSize = Config::Granularity;
+constexpr std::size_t MaxClassSize = 2048;
+constexpr std::size_t MaxClassCount = MaxClassSize / Config::Granularity + 1;
+
+inline std::size_t roundUp(std::size_t n) noexcept
+{
+    n = (n + Config::Granularity - 1) & ~(Config::Granularity - 1);
+    return n ? n : Config::Granularity;
+}
+
+inline std::uint32_t &slotSizeAt(void *object) noexcept
+{
+    return *reinterpret_cast<std::uint32_t *>(static_cast<char *>(object) - HeaderSize);
+}
+
 namespace {
 
 struct Window
 {
+    // Non-const on purpose: the allocator does pointer arithmetic on these in
+    // a cold function, and a non-const base there lets the optimiser assume
+    // the window does not alias the object being allocated.
     char *base = nullptr;
     std::size_t size = 0;
     std::size_t committed = 0;
-    std::size_t used = 0;
+    std::size_t used = 0;      // high-water mark
+    std::size_t cursor = 0;    // next never-used byte (the bump pointer)
+
+    // Reclamation, by exact size. Every slot the arena hands out is preceded by
+    // one 16-byte header word holding the slot size (see slotSizeAt()), and a
+    // freed slot only ever goes back to the list of that exact size. That is what
+    // makes the reuse safe: Qt does not free an object's private before the
+    // object, so the first bytes of a freed slot still belong to a private that
+    // the next object will initialise over -- but only an object of *that same
+    // size* can land there, and it initialises exactly the same fields. A bigger
+    // slot is never reused for a smaller object (its data past the end would
+    // stay live), and a smaller slot is never reused for a bigger one.
+    void *freeHead[MaxClassCount] = {};
+    struct LargeFreed { std::size_t size; void *ptr; };
+    std::vector<LargeFreed> large;
 };
 
 // Escape accounting: how many objects were allocated outside the arena, i.e.
@@ -250,6 +309,12 @@ int reserve()
 void release()
 {
     for (int i = 0; i < g_windowCount; ++i) {
+        for (void *&head : g_windows[i].freeHead)
+            head = nullptr;
+        g_windows[i].large.clear();
+        g_windows[i].large.shrink_to_fit();
+    }
+    for (int i = 0; i < g_windowCount; ++i) {
         if (g_windows[i].base)
             ::munmap(g_windows[i].base, g_windows[i].size);
         g_windows[i] = Window{};
@@ -259,29 +324,58 @@ void release()
     g_reserveAttempted = false;
 }
 
-void *allocate(std::size_t size)
+// Pop a freed slot of exactly `size` bytes. Slots of one size are chained
+// through the object's first word (the slot's header still knows the size, so a
+// chain pointer never reaches past the slot).
+void *takeFree(Window &w, std::size_t size) noexcept
+{
+    const std::size_t cls = size / Config::Granularity;
+    if (cls < MaxClassCount) {
+        void *p = w.freeHead[cls];
+        if (p) {
+            w.freeHead[cls] = *static_cast<void **>(p);
+            return p;
+        }
+        return nullptr;
+    }
+    for (std::size_t k = 0; k < w.large.size(); ++k) {
+        if (w.large[k].size == size) {
+            void *p = w.large[k].ptr;
+            w.large[k] = w.large.back();
+            w.large.pop_back();
+            return p;
+        }
+    }
+    return nullptr;
+}
+
+__attribute__((noinline)) void *allocate(std::size_t size)
 {
     if (g_windowCount == 0)
         reserve();
     if (g_windowCount == 0)
         return nullptr;
 
-    size = (size + Config::Granularity - 1) & ~(Config::Granularity - 1);
-    if (size == 0)
-        size = Config::Granularity;
+    size = roundUp(size);
+    const std::size_t total = size + HeaderSize;
 
     for (int tried = 0; tried < g_windowCount; ++tried) {
         Window &w = g_windows[g_current];
-        if (w.used + size > w.size) {
+        // Exact-size reuse first: a freed slot is only ever handed back at the
+        // size it was freed with (see Window::freeHead), so the object that
+        // lands in it is exactly as large as the one that left it.
+        if (void *p = takeFree(w, size))
+            return p;
+        if (w.cursor + total > w.size) {
             g_current = (g_current + 1) % g_windowCount;
             continue;
         }
         // Commit lazily in 1 MiB steps: fresh anonymous pages are already
         // zero, so there is no memset here, and untouched reservation stays
         // PROT_NONE and costs no RAM.
-        if (w.used + size > w.committed) {
+        if (w.cursor + total > w.committed) {
             constexpr std::size_t chunk = std::size_t(1) << 20;
-            std::size_t need = (w.used + size + chunk - 1) / chunk * chunk;
+            std::size_t need = (w.cursor + total + chunk - 1) / chunk * chunk;
             if (need > w.size)
                 need = w.size;
             if (::mprotect(w.base + w.committed, need - w.committed,
@@ -289,9 +383,12 @@ void *allocate(std::size_t size)
                 return nullptr;
             w.committed = need;
         }
-        void *p = w.base + w.used;
-        w.used += size;
-        return p;
+        char *header = w.base + w.cursor;
+        w.cursor += total;
+        if (w.cursor > w.used)
+            w.used = w.cursor;
+        *reinterpret_cast<std::uint32_t *>(header) = static_cast<std::uint32_t>(size);
+        return header + HeaderSize;
     }
     return nullptr;
 }
@@ -306,6 +403,40 @@ bool allocationActive()
     return g_allocationHooked && g_windowCount > 0;
 }
 
+void freeObject(void *ptr, std::size_t size) noexcept
+{
+    Q_UNUSED(size);   // the slot header is authoritative
+    if (!ptr || g_windowCount == 0)
+        return;
+    for (int i = 0; i < g_windowCount; ++i) {
+        Window &w = g_windows[i];
+        if (ptr < w.base || ptr >= w.base + w.size)
+            continue;
+        const std::uint32_t slot = slotSizeAt(ptr);
+        if (slot == 0 || (slot & (Config::Granularity - 1)) != 0 || slot > w.size)
+            return;                       // not a slot of ours
+
+        // Shrink the bump pointer when this is the most recent slot.
+        const std::size_t at = static_cast<std::size_t>(
+            static_cast<char *>(ptr) - HeaderSize - w.base);
+        if (i == g_current && at < w.cursor && at + HeaderSize + slot == w.cursor) {
+            w.cursor -= HeaderSize + slot;
+            return;
+        }
+
+        // Otherwise hand it to the list of exactly this size.
+        const std::size_t cls = slot / Config::Granularity;
+        if (cls < MaxClassCount) {
+            *static_cast<void **>(ptr) = w.freeHead[cls];
+            w.freeHead[cls] = ptr;
+        } else {
+            w.large.push_back({slot, ptr});
+        }
+        return;
+    }
+}
+
+
 void *allocateObject(std::size_t size, std::size_t align)
 {
     // Every QObject goes through here (patch 0005). If the arena cannot serve
@@ -314,14 +445,16 @@ void *allocateObject(std::size_t size, std::size_t align)
     //  - default:    ::operator new, counted, and QObjectRef refuses it later.
     void *p = allocate(size);
     if (p && align > Config::Granularity) {
-        // The arena bump pointer is 16-byte aligned; a 32-byte-aligned class (or
-        // an over-aligned derived class) needs its own slot.
-        std::size_t slack = align - Config::Granularity;
-        p = nullptr;                       // request a fresh aligned slice instead
-        void *raw = allocate(size + slack);
-        if (raw)
-            p = reinterpret_cast<void *>(
-                (reinterpret_cast<std::uintptr_t>(raw) + align - 1) & ~(align - 1));
+        // Objects are 16-byte aligned by construction (header + aligned slots).
+        // An over-aligned class needs its own slot of exactly (size + slack),
+        // which is what the delete overload looks up again (by its header).
+        std::size_t slack = roundUp(align) - Config::Granularity;
+        p = allocate(size + slack);
+        if (p && (reinterpret_cast<std::uintptr_t>(p) & (align - 1)) != 0) {
+            // A slot from the 16-byte bump path cannot be re-aligned in place;
+            // fall back to the escape path rather than hand out a misaligned one.
+            p = nullptr;
+        }
     }
     if (!p) {
         g_escapeCount.fetch_add(1, std::memory_order_relaxed);
@@ -339,12 +472,12 @@ QObjectData *privateForObject(const QObject *self) noexcept
 {
     if (auto *p = lookupPrivate(self))
         return const_cast<QObjectData *>(p);
-    // No registration. If the object lives outside the arena it is not
-    // representable anyway; the ref holds its address and we can only return
-    // the address itself (the pre-V0 behaviour).
-    if (reinterpret_cast<std::uintptr_t>(self) < (std::uintptr_t(1) << 32))
-        return const_cast<QObjectData *>(reinterpret_cast<const QObjectData *>(self));
-    return nullptr;
+    // No registration. A representable object's private shares its address; an
+    // unrepresentable one was either refused at construction (arena on) or is
+    // simply not an arena object (arena off), in which case returning nullptr
+    // would break d_func() -- so return the address, which is what pre-arena Qt
+    // did. The value is never *stored*, so it cannot alias anything.
+    return const_cast<QObjectData *>(reinterpret_cast<const QObjectData *>(self));
 }
 
 QObjectData *privateFor(const QObjectRef &r) noexcept
@@ -363,10 +496,15 @@ void registerPrivate(const QObjectData *o, const QObject *self) noexcept
 
 bool owns(const void *ptr) noexcept
 {
+    // True for object pointers only: 16-byte aligned, inside a window, and not
+    // pointing at a slot header (a header is never 16-byte aligned from a slot
+    // start, and an interior pointer must never be "owned").
     const auto a = reinterpret_cast<std::uintptr_t>(ptr);
+    if (a & (Config::Granularity - 1))
+        return false;
     for (int i = 0; i < g_windowCount; ++i) {
         const auto base = reinterpret_cast<std::uintptr_t>(g_windows[i].base);
-        if (a >= base && a < base + g_windows[i].used)
+        if (a >= base + HeaderSize && a < base + g_windows[i].used)
             return true;
     }
     return false;
