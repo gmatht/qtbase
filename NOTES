@@ -1,0 +1,88 @@
+Qt32 — 32-bit-compressed QObject storage in Qt 6.10
+====================================================
+
+This branch is a fork of qt/qtbase, not a usable Qt. It makes the pointers that
+QObjects store inside their object graph (d_ptr, parent, children) 32-bit
+offsets into a reserved object arena, without changing the public QObject*
+type. The design, the measurements and the failed attempts are in the companion
+repository:
+
+    https://github.com/gmatht/qt32      (Qt32.md, PLAN.md, bench/)
+
+That repository is the source of truth for *why*; this file is the minimum
+needed to fetch, build and test *what*.
+
+
+Base
+----
+Forked from qt/qtbase tag v6.10.2, i.e. upstream commit
+
+    000d6c62f7880bb8d3054724e8da0b8ae244130e   "Doc: Disable template parameter warnings"
+
+Nothing above that commit is upstream. The 11 commits on top are development
+history, kept as-is: some are WIP, one is marked "blocked", one says "still
+crashes". They are not a reviewed series and must not be rebased onto a newer
+upstream tag without re-testing — the patches touch QObject layout, operator
+new/delete and Q_DECLARE_PRIVATE.
+
+
+Building
+--------
+    ./configure -developer-build -nomake tests -nomake examples
+    ninja Core
+
+What has been built and run here: libQt6Core only, Release (-DNDEBUG -O2),
+x86-64, gcc 15.2, glibc 2.43. Other modules, tests and examples were not
+attempted. A debug build and an ASAN build have not been run.
+
+
+Testing
+-------
+The acceptance suite lives in the companion repository and is built against
+this tree:
+
+    bench/v0.sh                     # all checks
+    BUILD=/path/to/qtbase ./v0.sh
+
+It checks: the arena is reserved at load time; `new QObject` lands in the
+arena; subclasses with their own private land in the arena; a QObject on a
+below-4-GiB stack is usable; a QObject above 4 GiB dies with a clean qFatal
+from the constructor (default and strict mode); 2047 and 2048 live objects
+(Qt32.md §51); allocation/deletion of 50k objects; and delete-then-new churn.
+The first five are printed by bench/v0suite.cpp.
+
+Measured on this tree: all checks pass, including the churn check. That is a
+change from the head commit's message ("still crashes on churn"): the crash
+there was a double free — the derived destructor's implicit delete of the
+private freed the object's slot, and the object's own operator delete then
+handed the same slot out again while ~QObject was still writing to it. It was
+intermittent (2 of 3 runs at one point); after a rebuild from this commit it
+did not reproduce in 20 consecutive suite runs or in direct runs of
+bench/v0_usage.cpp up to 200k objects. The reclamation code itself is still
+the WIP of that commit, so treat "passes" as "did not reproduce", not as
+"proven correct".
+
+
+What this branch adds (all under src/corelib/)
+----------------------------------------------
+qobjectarena.cpp/.h/.c_h   the arena: window reservation at load time,
+                           bump allocation, exact-size reclamation, escape
+                           counting, strict mode (QT_OBJECT_ARENA_STRICT)
+qobjectref*                the 32-bit ref stored in d_ptr / parent
+q32vtable.cpp/_p.h         V1: 32-bit vtable offsets (measured, not enabled)
+qobjectreflist_p.h         V3 (type only): 4-byte child slots, QObject* view
+
+Runtime switches: QT_OBJECT_ARENA=0 disables the arena (the way out of a
+broken build); QT_OBJECT_ARENA_STRICT=1 makes an unrepresentable QObject fatal
+at startup; QT_OBJECT_ARENA_DEBUG=1 prints the reservation.
+
+
+Known limitations (not bugs to report)
+--------------------------------------
+- P32L64 (the separate 4-byte-pointer compiler target) compiles 150 of 156
+  QtCore TUs on this tree; it is not a supported configuration here.
+- The private registry is fixed-size and can miss a caller-owned private; see
+  Qt32.md §51 for the measured effect.
+- A QObject constructed on a stack above 4 GiB cannot be represented and is
+  fatal by design.
+- Only QtCore was built. Nothing links QtGui/QtWidgets against this.
